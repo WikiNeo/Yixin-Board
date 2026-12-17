@@ -26,3 +26,12 @@ Yixin.dSYM
 .DS_Store
 .vscode
 .idea
+
+# Rapfi engine runtime files (binary, config, NN weights, database) --
+# these are supplied/copied in locally, not part of this repo's source.
+/engine
+/engine.exe
+config.toml
+*.bin
+*.bin.lz4
+*.db

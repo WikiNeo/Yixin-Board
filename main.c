@@ -40,6 +40,8 @@ int     usedatabase      = 1;
 int     databasereadonly = 0;
 int     boardsize        = 15;
 int     rboardsize       = 15;
+int     boardscale       = 100; /* board/piece pixel size, as a percentage of the skin's native size */
+int     rboardscale      = 100;
 int     inforule         = 0;
 int     specialrule      = 0;
 int     infopondering    = 0;
@@ -2583,11 +2585,15 @@ void show_dialog_move5N(GtkWidget *widget, gpointer data)
 void show_dialog_size(GtkWidget *widget, gpointer data)
 {
     gchar        text[80];
+    gchar        text2[80];
     const gchar *ptext;
+    const gchar *ptext2;
     GtkWidget   *dialog;
     GtkWidget   *table;
     GtkWidget   *label;
     GtkWidget   *entry;
+    GtkWidget   *label2;
+    GtkWidget   *entry2;
     gint         result;
 
     dialog = gtk_dialog_new_with_buttons("Settings",
@@ -2602,7 +2608,7 @@ void show_dialog_size(GtkWidget *widget, gpointer data)
     gtk_window_set_resizable(GTK_WINDOW(dialog), FALSE);
 
     table = gtk_grid_new();
-    gtk_grid_set_row_spacing(GTK_GRID(table), 0);
+    gtk_grid_set_row_spacing(GTK_GRID(table), 3);
     gtk_grid_set_column_spacing(GTK_GRID(table), 0);
     gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),
                        table,
@@ -2619,17 +2625,29 @@ void show_dialog_size(GtkWidget *widget, gpointer data)
     gtk_grid_attach(GTK_GRID(table), label, 0, 0, 1, 1);
     gtk_grid_attach(GTK_GRID(table), entry, 1, 0, 1, 1);
 
+    label2 = gtk_label_new(language == 0 ? "Board/Piece Scale % (50 ~ 400):" : _T(clanguage[43]));
+
+    entry2 = gtk_entry_new();
+    sprintf(text2, "%d", boardscale);
+    gtk_entry_set_text(GTK_ENTRY(entry2), text2);
+
+    gtk_grid_attach(GTK_GRID(table), label2, 0, 1, 1, 1);
+    gtk_grid_attach(GTK_GRID(table), entry2, 1, 1, 1, 1);
+
     gtk_widget_show_all(dialog);
     result = gtk_dialog_run(GTK_DIALOG(dialog));
     switch (result) {
     case GTK_RESPONSE_ACCEPT:
-        ptext = gtk_entry_get_text(GTK_ENTRY(entry));
-        if (is_integer(ptext)) {
-            int s;
+        ptext  = gtk_entry_get_text(GTK_ENTRY(entry));
+        ptext2 = gtk_entry_get_text(GTK_ENTRY(entry2));
+        if (is_integer(ptext) && is_integer(ptext2)) {
+            int s, s2;
             sscanf(ptext, "%d", &s);
-            if (s >= 5 && s <= MAX_SIZE) {
-                rboardsize = s;
-                if (boardsize != s) {
+            sscanf(ptext2, "%d", &s2);
+            if (s >= 5 && s <= MAX_SIZE && s2 >= 50 && s2 <= 400) {
+                rboardsize  = s;
+                rboardscale = s2;
+                if (boardsize != s || boardscale != s2) {
                     respawn = 1;
                     yixin_quit();
                 }
@@ -4853,6 +4871,7 @@ void save_setting()
         fprintf(out, "%d\t;min winrate color saturation (0~100)\n", minsaturation);
         fprintf(out, "%d\t;max winrate color saturation (0~100)\n", maxsaturation);
         fprintf(out, "%d\t;value of color (0~100)\n", colorvalue);
+        fprintf(out, "%d\t;board/piece size, in percent of native skin size (50 ~ 400)\n", rboardscale);
         fprintf(out, "%s;Board Text Font\n", fontname[0]);
         fprintf(out, "%s;Text Log Font\n", fontname[1]);
         fprintf(out, "%s;Database Comment Font\n", fontname[2]);
@@ -5306,12 +5325,39 @@ void create_windowmain()
                      G_CALLBACK(on_button_press_windowmain),
                      NULL);
 
-    pixbuf            = gdk_pixbuf_new_from_file(piecepicname, NULL);
+    pixbuf = gdk_pixbuf_new_from_file(piecepicname, NULL);
+    GdkPixbuf *bgcolormarker = NULL;
+    if (pixbuf && boardscale != 100) {
+        /* The color-key compositing below identifies "background/transparent" pixels by exact
+           byte match against a single specific marker pixel in the sheet (sampled at a fixed row
+           offset that only makes sense for the skin's *native* resolution). Capture that marker
+           color from the original, unscaled sheet first -- gdk_pixbuf_new_subpixbuf keeps its own
+           reference to the parent pixbuf alive, so this stays valid even after `pixbuf` below is
+           replaced with the scaled copy. If we instead re-sampled the same fixed row offset from
+           the scaled image, nearest-neighbor resampling maps it back to a different, wrong source
+           row (e.g. a piece's black outline instead of the green marker), corrupting every stone
+           composited afterwards. */
+        int orig_h   = gdk_pixbuf_get_height(pixbuf);
+        bgcolormarker = gdk_pixbuf_new_subpixbuf(pixbuf, orig_h * 16, 3, 1, 1);
+
+        /* Uniformly rescale the whole skin sprite sheet before slicing it into tiles, so every
+           size/offset derived below (all expressed as multiples of the resulting pixbuf's own
+           height) stays self-consistent. GDK_INTERP_NEAREST is used (instead of bilinear) to keep
+           the hard-edged color-key boundaries the compositing code below relies on. */
+        int        orig_w = gdk_pixbuf_get_width(pixbuf);
+        int        new_w  = max(1, (int)((int64_t)orig_w * boardscale / 100));
+        int        new_h  = max(1, (int)((int64_t)orig_h * boardscale / 100));
+        GdkPixbuf *scaled = gdk_pixbuf_scale_simple(pixbuf, new_w, new_h, GDK_INTERP_NEAREST);
+        if (scaled) {
+            g_object_unref(pixbuf);
+            pixbuf = scaled;
+        }
+    }
     size              = gdk_pixbuf_get_height(pixbuf);
     sample            = gdk_pixbuf_get_bits_per_sample(pixbuf);
     alpha             = gdk_pixbuf_get_has_alpha(pixbuf);
     colorspace        = gdk_pixbuf_get_colorspace(pixbuf);
-    background        = gdk_pixbuf_new_subpixbuf(pixbuf, size * 16, 3, 1, 1);
+    background        = bgcolormarker ? bgcolormarker : gdk_pixbuf_new_subpixbuf(pixbuf, size * 16, 3, 1, 1);
     pixbufboard[0][0] = copy_subpixbuf(pixbuf, 0, 0, size, size);
     channels          = gdk_pixbuf_get_n_channels(pixbufboard[0][0]);
     rowstride         = gdk_pixbuf_get_rowstride(pixbufboard[0][0]);
@@ -6905,6 +6951,10 @@ void load_setting(int def_boardsize, int def_language, int def_toolbar)
         colorvalue = read_int_from_file(in);
         if (colorvalue < 0 || colorvalue > 100)
             colorvalue = 100;
+        boardscale = read_int_from_file(in);
+        if (boardscale < 50 || boardscale > 400)
+            boardscale = 100;
+        rboardscale = boardscale;
 
         fgets(s, sizeof(s), in);  // skip the new line
         for (int i = 0; i < 4; i++) {
